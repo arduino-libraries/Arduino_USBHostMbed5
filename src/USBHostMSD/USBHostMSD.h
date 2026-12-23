@@ -104,6 +104,12 @@ private:
     CBW cbw;
     CSW csw;
 
+    // Tag of the last command, the device returns it in the CSW
+    uint32_t tag = 0;
+
+    // True if the last reset recovery failed: the device may still be waiting for the data of an earlier command
+    bool reset_failed;
+
     int SCSITransfer(uint8_t * cmd, uint8_t cmd_len, int flags, uint8_t * data, uint32_t transfer_len);
     int testUnitReady();
     int readCapacity();
@@ -111,6 +117,7 @@ private:
     int SCSIRequestSense();
     int dataTransfer(uint8_t * buf, uint32_t block, uint8_t nbBlock, int direction);
     int checkResult(uint8_t res, USBEndpoint * ep);
+    bool resetRecovery();
     int getMaxLun();
 
     int blockSize;

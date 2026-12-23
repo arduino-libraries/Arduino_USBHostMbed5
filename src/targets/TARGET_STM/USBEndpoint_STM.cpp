@@ -98,6 +98,13 @@ void USBEndpoint::setSpeed(uint8_t speed)
     this->speed = speed;
 }
 
+void USBEndpoint::resetDataToggle()
+{
+    HCD_HandleTypeDef *hhcd = (HCD_HandleTypeDef *)hced->hhcd;
+    hhcd->hc[hced->ch_num].toggle_in = 0;
+    hhcd->hc[hced->ch_num].toggle_out = 0;
+}
+
 
 
 void USBEndpoint::setState(USB_TYPE st)
@@ -179,7 +186,14 @@ USB_TYPE USBEndpoint::queueTransfer()
     ep_queue.get(0);
     MBED_ASSERT(*addr == 0);
 #if ARC_USB_FULL_SIZE
-	transfer_len =   td_current->size;
+    // The HAL handles the entire transfer, except for bulk OUT, which is sent as one request per packet. Without DMA,
+    // the HAL toggles the data PID of an OUT channel once per request and doesn't keep track of the packets that were
+    // sent before a NAK. The rest of the packets are sent by HAL_HCD_HC_NotifyURBChange_Callback().
+    if ((type == EP_TYPE_BULK) && (dir == OUT) && (td_current->size > max_size)) {
+        transfer_len = max_size;
+    } else {
+        transfer_len = td_current->size;
+    }
 #else
     transfer_len =   td_current->size <= max_size ? td_current->size : max_size;
 #endif

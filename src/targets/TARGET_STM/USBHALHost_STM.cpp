@@ -106,6 +106,29 @@ void HAL_HCD_HC_NotifyURBChange_Callback(HCD_HandleTypeDef *pHcd, uint8_t uChann
 
     uint32_t endpointType = pHcd->hc[uChannel].ep_type;
 
+    // Bulk OUT is sent as one request per packet, see USBEndpoint::queueTransfer()
+    if ((endpointType == EP_TYPE_BULK) && !pHcd->hc[uChannel].ep_is_in)
+    {
+      uint32_t maxSize = HAL_HCD_HC_GetMaxPacket(pHcd, uChannel);
+      bool morePackets = (urbState == URB_DONE) && (pTransferDescriptor->size > maxSize);
+
+      if (morePackets)
+      {
+        pTransferDescriptor->currBufPtr += maxSize;
+        pTransferDescriptor->size -= maxSize;
+      }
+
+      // Send the next packet, or the same one again if the device wasn't ready: the HAL doesn't re-activate
+      // an OUT channel after a NAK
+      if (morePackets || (urbState == URB_NOTREADY))
+      {
+        uint32_t length = pTransferDescriptor->size <= maxSize ? pTransferDescriptor->size : maxSize;
+        HAL_HCD_HC_SubmitRequest(pHcd, uChannel, 0, endpointType, 1, (uint8_t *) pTransferDescriptor->currBufPtr, length, 0);
+        HAL_HCD_EnableInt(pHcd, uChannel);
+        return;
+      }
+    }
+
     if ((endpointType == EP_TYPE_INTR)) 
     {
       // Disable the channel interrupt and retransfer below

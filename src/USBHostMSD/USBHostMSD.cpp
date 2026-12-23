@@ -52,6 +52,7 @@ void USBHostMSD::init_usb()
     disk_init = false;
     dev_connected = false;
     nb_ep = 0;
+    reset_failed = false;
 }
 
 
@@ -217,6 +218,53 @@ int USBHostMSD::checkResult(uint8_t res, USBEndpoint * ep)
 }
 
 
+// Reset recovery (USB Mass Storage Class Bulk-Only Transport 1.0, 5.3.4). The device drops the command it was
+// processing and waits for a new CBW. Without it, a device that is still waiting for the data of a failed write
+// stores the next CBW as that data.
+bool USBHostMSD::resetRecovery()
+{
+    // Prevent a disconnection from being processed (see init_usb()) while the device and endpoints are in use
+    USBHost::Lock  Lock(host);
+
+    // Device is gone, a new connection starts with a new device state
+    if (!dev || !bulk_in || !bulk_out) {
+        return false;
+    }
+
+    USB_DBG("Reset recovery");
+    reset_failed = true;
+
+    // send Bulk-Only Mass Storage Reset request
+    USB_TYPE res = host->controlWrite(  dev,
+                                        USB_RECIPIENT_INTERFACE | USB_HOST_TO_DEVICE | USB_REQUEST_TYPE_CLASS,
+                                        BO_MASS_STORAGE_RESET,
+                                        0, msd_intf, NULL, 0);
+    if (res != USB_TYPE_OK) {
+        USB_ERR("Mass storage reset failed");
+        return false;
+    }
+
+    // Unstall both endpoints.
+    // Notice that this is the unstall that is required by the specification as part of the reset recovery,
+    // _not_ the unstall for an ordinarily stalled EP!
+    USBEndpoint * endpoints[] = {bulk_in, bulk_out};
+    for (USBEndpoint * ep : endpoints) {
+        res = host->controlWrite(   dev,
+                                    USB_RECIPIENT_ENDPOINT | USB_HOST_TO_DEVICE | USB_REQUEST_TYPE_STANDARD,
+                                    CLEAR_FEATURE,
+                                    0, ep->getAddress(), NULL, 0);
+        if (res != USB_TYPE_OK) {
+            USB_ERR("Clearing the halt of ep %02X failed", ep->getAddress());
+            return false;
+        }
+        ep->resetDataToggle();
+    }
+
+    reset_failed = false;
+    return true;
+}
+
+
 int USBHostMSD::SCSITransfer(uint8_t * cmd, uint8_t cmd_len, int flags, uint8_t * data, uint32_t transfer_len)
 {
 
@@ -228,8 +276,13 @@ int USBHostMSD::SCSITransfer(uint8_t * cmd, uint8_t cmd_len, int flags, uint8_t 
         return -1;
     }
 
+    // Don't send a CBW to a device that may still be waiting for data, it would be stored as that data
+    if (reset_failed && !resetRecovery()) {
+        return -1;
+    }
+
     cbw.Signature = CBW_SIGNATURE;
-    cbw.Tag = 0;
+    cbw.Tag = ++tag;
     cbw.DataLength = transfer_len;
     cbw.Flags = flags;
     cbw.LUN = 0;
@@ -242,8 +295,10 @@ int USBHostMSD::SCSITransfer(uint8_t * cmd, uint8_t cmd_len, int flags, uint8_t 
     // send the cbw
     USB_DBG("Send CBW");
     res = host->bulkWrite(dev, bulk_out,(uint8_t *)&cbw, 31);
-    if (checkResult(res, bulk_out))
+    if (checkResult(res, bulk_out)) {
+        resetRecovery();
         return -1;
+    }
 
     // data stage if needed
     if (data) {
@@ -251,14 +306,18 @@ int USBHostMSD::SCSITransfer(uint8_t * cmd, uint8_t cmd_len, int flags, uint8_t 
         if (flags == HOST_TO_DEVICE) {
 
             res = host->bulkWrite(dev, bulk_out, data, transfer_len);
-            if (checkResult(res, bulk_out))
+            if (checkResult(res, bulk_out)) {
+                resetRecovery();
                 return -1;
+            }
 
         } else if (flags == DEVICE_TO_HOST) {
 
             res = host->bulkRead(dev, bulk_in, data, transfer_len);
-            if (checkResult(res, bulk_in))
+            if (checkResult(res, bulk_in)) {
+                resetRecovery();
                 return -1;
+            }
         }
     }
 
@@ -266,46 +325,37 @@ int USBHostMSD::SCSITransfer(uint8_t * cmd, uint8_t cmd_len, int flags, uint8_t 
     csw.Signature = 0;
     USB_DBG("Read CSW");
     res = host->bulkRead(dev, bulk_in,(uint8_t *)&csw, 13);
-    if (checkResult(res, bulk_in))
+    if (checkResult(res, bulk_in)) {
+        resetRecovery();
         return -1;
+    }
 
-    if (csw.Signature != CSW_SIGNATURE) {
+    // The CSW must be valid and belong to this command
+    if ((csw.Signature != CSW_SIGNATURE) || (csw.Tag != cbw.Tag)) {
+        USB_ERR("Invalid CSW");
+        resetRecovery();
         return -1;
     }
 
     USB_DBG("recv csw: status: %d", csw.Status);
 
-    // ModeSense?
-    if ((csw.Status == 1) && (cmd[0] != 0x03)) {
-        USB_DBG("request mode sense");
-        return SCSIRequestSense();
+    // Command failed: request the sense data, which also clears the error condition of the device.
+    // Notice that cmd can be NULL, so the operation code is taken from the CBW.
+    if (csw.Status == 1) {
+        if (cbw.CB[0] != 0x03) {
+            USB_DBG("request sense");
+            SCSIRequestSense();
+        }
+        return -1;
     }
 
-    // perform reset recovery
-    if ((csw.Status == 2) && (cmd[0] != 0x03)) {
-
-        // send Bulk-Only Mass Storage Reset request
-        res = host->controlWrite(   dev,
-                                    USB_RECIPIENT_INTERFACE | USB_HOST_TO_DEVICE | USB_REQUEST_TYPE_CLASS,
-                                    BO_MASS_STORAGE_RESET,
-                                    0, msd_intf, NULL, 0);
-
-        // Unstall [sic!] both endpoints.
-        // Notice that this is the unstall that is required by the specification as part of clearing a Phase Error,
-        // _not_ the unstall for an ordinarily stalled EP!
-        res = host->controlWrite(   dev,
-                                    USB_RECIPIENT_ENDPOINT | USB_HOST_TO_DEVICE | USB_REQUEST_TYPE_STANDARD,
-                                    CLEAR_FEATURE,
-                                    0, bulk_in->getAddress(), NULL, 0);
-
-        res = host->controlWrite(   dev,
-                                    USB_RECIPIENT_ENDPOINT | USB_HOST_TO_DEVICE | USB_REQUEST_TYPE_STANDARD,
-                                    CLEAR_FEATURE,
-                                    0, bulk_out->getAddress(), NULL, 0);
-
+    // Phase error or invalid status
+    if (csw.Status != 0) {
+        resetRecovery();
+        return -1;
     }
 
-    return csw.Status;
+    return 0;
 }
 
 
@@ -359,8 +409,11 @@ int USBHostMSD::init()
     }
 
     inquiry(0, 0);
-    disk_init = 1;
-    return readCapacity();
+
+    // Without the block size, read() and program() can't work
+    int status = readCapacity();
+    disk_init = (status == 0);
+    return status;
 }
 
 int USBHostMSD::program(const void *buffer, mbed::bd_addr_t addr, mbed::bd_size_t size)
