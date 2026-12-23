@@ -91,6 +91,9 @@ uint32_t HAL_HCD_HC_GetType(HCD_HandleTypeDef *hhcd, uint8_t chnum)
 //  - URB_NOTREADY = a NAK, NYET, or not more than a couple of repeats of some of the errors that will
 //                   become URB_ERROR if they repeat several times in a row
 //
+// With ARC_USB_FULL_SIZE, a transfer is one request, except for bulk OUT, which is one request per packet: for
+// URB_DONE the next packet is submitted until all data is sent, and for URB_NOTREADY the same packet again.
+//
 #if ARC_USB_FULL_SIZE
 void HAL_HCD_HC_NotifyURBChange_Callback(HCD_HandleTypeDef *pHcd, uint8_t uChannel, HCD_URBStateTypeDef urbState)
 {

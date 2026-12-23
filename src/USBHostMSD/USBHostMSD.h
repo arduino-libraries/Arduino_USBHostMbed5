@@ -110,6 +110,18 @@ private:
     // True if the last reset recovery failed: the device may still be waiting for the data of an earlier command
     bool reset_failed;
 
+    /**
+     * Send a SCSI command: CBW, data stage (if any) and CSW. After an error, a reset recovery is performed if the
+     * device may be out of step. The command itself is not repeated.
+     *
+     * @param cmd SCSI command, or NULL for a command with only zeros (TEST UNIT READY)
+     * @param cmd_len length of the command
+     * @param flags direction of the data stage: DEVICE_TO_HOST or HOST_TO_DEVICE
+     * @param data buffer for the data stage, or NULL if there is none
+     * @param transfer_len length of the data stage
+     *
+     * @return 0 if the device reported success, -1 on any error
+     */
     int SCSITransfer(uint8_t * cmd, uint8_t cmd_len, int flags, uint8_t * data, uint32_t transfer_len);
     int testUnitReady();
     int readCapacity();
@@ -117,7 +129,21 @@ private:
     int SCSIRequestSense();
     int dataTransfer(uint8_t * buf, uint32_t block, uint8_t nbBlock, int direction);
     int checkResult(uint8_t res, USBEndpoint * ep);
+
+    /**
+     * Perform a reset recovery (USB Mass Storage Class Bulk-Only Transport 1.0, 5.3.4): a Bulk-Only Mass Storage
+     * Reset request, then clear the halt of both bulk endpoints and reset their data toggles.
+     *
+     * The device drops the command it was processing and waits for a new CBW. Without it, a device that is still
+     * waiting for the data of a failed write stores the next CBW as that data.
+     *
+     * If a request fails, reset_failed stays set, and SCSITransfer() tries the recovery again before it sends
+     * the next command.
+     *
+     * @return true if the device is ready for a new CBW, false if a request failed or the device is gone
+     */
     bool resetRecovery();
+
     int getMaxLun();
 
     int blockSize;

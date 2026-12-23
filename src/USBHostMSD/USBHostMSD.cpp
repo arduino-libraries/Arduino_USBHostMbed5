@@ -218,9 +218,6 @@ int USBHostMSD::checkResult(uint8_t res, USBEndpoint * ep)
 }
 
 
-// Reset recovery (USB Mass Storage Class Bulk-Only Transport 1.0, 5.3.4). The device drops the command it was
-// processing and waits for a new CBW. Without it, a device that is still waiting for the data of a failed write
-// stores the next CBW as that data.
 bool USBHostMSD::resetRecovery()
 {
     // Prevent a disconnection from being processed (see init_usb()) while the device and endpoints are in use

@@ -72,7 +72,10 @@ public:
 
 
     /**
-    * Queue a transfer on the endpoint
+    * Queue a transfer on the endpoint. With ARC_USB_FULL_SIZE, the entire transfer is submitted as one request,
+    * except for bulk OUT, which is submitted as one request per packet.
+    *
+    * @return USB_TYPE_PROCESSING if the transfer was started, USB_TYPE_FREE if the endpoint is not in use
     */
     USB_TYPE queueTransfer();
 
@@ -130,7 +133,8 @@ public:
 #ifdef USBHOST_OTHER
     /**
     * Set the data toggle of the host back to DATA0. Needed after a CLEAR_FEATURE(ENDPOINT_HALT) request,
-    * because that request sets the data toggle of the device back to DATA0.
+    * because that request sets the data toggle of the device back to DATA0. Only call this when no transfer
+    * is in progress on the endpoint.
     */
     void resetDataToggle();
 #endif
